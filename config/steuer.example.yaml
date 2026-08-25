@@ -1,0 +1,106 @@
+# Mehrere Reports aus einer Datei: je Eintrag unter 'reports' entsteht eine
+# eigene PDF/Excel-Kombi in einem eigenen Unterordner (benannt nach 'slug').
+#
+#   defaults:  gilt für alle Reports und wird je Eintrag überschrieben
+#   reports:   die einzelnen Auswertungen
+#   for_each:  vervielfacht einen Eintrag über Wertekombinationen
+#
+# Merge-Regel: Tag-Listen aus defaults und Report ergänzen sich (UND-Verknüpfung),
+# alle übrigen Angaben werden vom Report überschrieben.
+#
+# Alle Tag- und Feldnamen unten sind PLATZHALTER -- 'discover' zeigt deine echten.
+
+defaults:
+  currency: EUR
+  skip_empty: true          # Reports ohne Treffer stillschweigend überspringen
+
+  select:
+    # Grundfilter für *alle* Reports -- hier z. B. das Steuerjahr.
+    # Jeder Report unten hängt seinen eigenen Tag zusätzlich an.
+    tags_all: ["Jahr2025"]
+    ordering: created
+
+  group_by: "field:Kategorie"
+
+  columns:
+    - { header: "Nr.",          source: index,                  type: int,   width: 6 }
+    - { header: "Seite im PDF", source: page,                   type: int,   width: 12 }
+    - { header: "Belegdatum",   source: "field:Rechnungsdatum", type: date,  width: 13 }
+    - { header: "Kategorie",    source: "field:Kategorie",                   width: 22 }
+    - { header: "Sender",       source: "field:Sender",                      width: 30 }
+    - { header: "Rechnungsnr.", source: "field:Rechnungsnummer",             width: 20 }
+    - { header: "Netto",        source: "field:Netto",          type: money, width: 14, total: true }
+    - { header: "USt-Betrag",   source: "field:USt-Betrag",     type: money, width: 14, total: true }
+    - { header: "Brutto",       source: "field:Brutto",         type: money, width: 14, total: true }
+    - { header: "Titel",        source: title,                               width: 42 }
+    - { header: "Paperless",    source: link,                   type: link,  width: 11 }
+
+  checks:
+    required_fields: ["Rechnungsdatum", "Netto", "Brutto"]
+    currency_must_be: EUR
+    sum_check: true
+    duplicate_by: ["Rechnungsnummer", "Sender"]
+    fail_on: none
+
+  pdf:
+    cover: true
+    toc: true
+    separators: true
+    bookmarks: true
+
+reports:
+  # --- Variante 1: je Kategorie ein Eintrag -------------------------------
+  # 'select.tags_all' wird mit dem Grundfilter aus defaults verUNDet,
+  # hier also: Jahr2025 UND Versicherung.
+  - name: "Versicherungen 2025"
+    slug: versicherungen-2025
+    select:
+      tags_all: ["Versicherung"]
+
+  - name: "Fahrzeugkosten 2025"
+    slug: fahrzeug-2025
+    select:
+      tags_all: ["Fahrzeug"]
+
+  # Mehrere Tags in einem Report = UND. Für ODER 'tags_any' verwenden,
+  # zum Ausschließen 'tags_none'.
+  - name: "Kommunikation 2025"
+    slug: kommunikation-2025
+    select:
+      tags_any: ["Telefon", "Internet"]
+      tags_none: ["Vorlage"]
+
+  # Ein Report darf jede defaults-Angabe überschreiben -- hier eine eigene
+  # Gruppierung und weichere Prüfungen.
+  - name: "Gesundheitskosten 2025"
+    slug: gesundheit-2025
+    group_by: correspondent
+    select:
+      tags_all: ["Gesundheit"]
+    checks:
+      required_fields: ["Rechnungsdatum"]
+      sum_check: false
+
+  # --- Variante 2: eine Serie in der Schleife ----------------------------
+  # for_each als Mapping -> kartesisches Produkt über alle Variablen.
+  # Platzhalter {name} wirken in name, slug und allen select-Werten.
+  - name: "Monatsabschluss {monat}/2025"
+    slug: "monat-2025-{monat}"
+    for_each:
+      monat: ["01", "02", "03", "04", "05", "06",
+              "07", "08", "09", "10", "11", "12"]
+    select:
+      # Der Grundfilter aus defaults gilt auch hier; wer das nicht will,
+      # setzt in diesem Eintrag ein eigenes vollständiges select.
+      tags_all: ["Monat-{monat}-2025"]
+
+  # for_each als Liste -> gepaarte Werte, wenn Label und Tag auseinanderfallen.
+  - name: "Quartal {quartal} 2025 ({zeitraum})"
+    slug: "quartal-2025-{quartal}"
+    for_each:
+      - { quartal: "Q1", zeitraum: "Jan–Mär" }
+      - { quartal: "Q2", zeitraum: "Apr–Jun" }
+      - { quartal: "Q3", zeitraum: "Jul–Sep" }
+      - { quartal: "Q4", zeitraum: "Okt–Dez" }
+    select:
+      tags_all: ["Quartal-{quartal}-2025"]

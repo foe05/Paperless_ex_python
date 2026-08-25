@@ -1,0 +1,19 @@
+[project]
+name = "paperless-export"
+version = "0.1.0"
+description = "Export von Paperless-ngx-Belegen als Sammel-PDF und Excel-Report nach Nextcloud"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+paperless-export = "paperless_export.cli:main"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["paperless_export*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

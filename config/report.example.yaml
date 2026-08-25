@@ -1,0 +1,55 @@
+# Vorlage für eine einzelne Auswertung.
+#
+# Alle Tag- und Feldnamen unten sind PLATZHALTER. Welche deine Instanz kennt,
+# zeigt dir:   python -m paperless_export.cli discover
+
+name: "Belegsammlung 2025"
+slug: belege-2025          # bestimmt Ordner- und Dateinamen
+currency: EUR
+
+# Welche Belege in den Report gehen. Tags dürfen als Name oder als ID stehen.
+select:
+  tags_all: ["Jahr2025"]   # UND-Verknüpfung; tags_any = ODER, tags_none = Ausschluss
+  ordering: created
+  # created_after: "2025-01-01"
+  # created_before: "2025-12-31"
+
+# Zweites Excel-Blatt mit Summen je Gruppe.
+group_by: "field:Kategorie"
+
+# Spalten des Excel-Reports, in dieser Reihenfolge.
+#   source: index | id | title | created | added | correspondent | document_type
+#           | tags | page | pages | link | filename | field:<Name>
+#   type:   text | date | money | number | percent | bool | link | int
+#   total:  true -> Summenzeile (als SUBTOTAL, rechnet beim Filtern mit)
+columns:
+  - { header: "Nr.",          source: index,                      type: int,   width: 6 }
+  - { header: "Seite im PDF", source: page,                       type: int,   width: 12 }
+  - { header: "Belegdatum",   source: "field:Rechnungsdatum",     type: date,  width: 13 }
+  - { header: "Erfasst",      source: created,                    type: date,  width: 13 }
+  - { header: "Kategorie",    source: "field:Kategorie",                       width: 22 }
+  - { header: "Sender",       source: "field:Sender",                          width: 30 }
+  - { header: "Rechnungsnr.", source: "field:Rechnungsnummer",                 width: 20 }
+  - { header: "Netto",        source: "field:Netto",              type: money, width: 14, total: true }
+  - { header: "USt-Betrag",   source: "field:USt-Betrag",         type: money, width: 14, total: true }
+  - { header: "Brutto",       source: "field:Brutto",             type: money, width: 14, total: true }
+  - { header: "Titel",        source: title,                                   width: 42 }
+  - { header: "Paperless",    source: link,                       type: link,  width: 11 }
+
+# Plausibilitätsprüfungen. Ergebnisse landen im Blatt 'Pruefungen'.
+checks:
+  required_fields: ["Rechnungsdatum", "Netto", "Brutto"]
+  currency_must_be: EUR
+  sum_check: { netto: "Netto", tax: "USt-Betrag", gross: "Brutto" }
+  tolerance: 0.02
+  duplicate_by: ["Rechnungsnummer", "Sender"]
+  date_within_period: true
+  fail_on: none          # none | warning | error -- steuert den Exit-Code
+
+pdf:
+  cover: true
+  toc: true               # Belegverzeichnis mit Seitenzahlen
+  separators: true        # Trennblatt je Beleg
+  bookmarks: true         # PDF-Lesezeichen je Beleg
+  stamp_page_numbers: true
+  original: false         # false = Archiv-PDF (durchsuchbar), true = Originaldatei
