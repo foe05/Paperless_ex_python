@@ -30,6 +30,7 @@ class RunResult:
     excel: bytes | None = None
     uploaded: list[str] = field(default_factory=list)
     failed_downloads: list[tuple[int, str]] = field(default_factory=list)
+    missing_tags: list[str] = field(default_factory=list)
 
     @property
     def error_count(self) -> int:
@@ -43,8 +44,19 @@ class RunResult:
 # -- Auswahl ----------------------------------------------------------------
 
 
-def _resolve(values: Sequence[Any], lookup: dict[str, int], what: str) -> list[int]:
-    """Wandelt Tag-/Typ-Namen in IDs; IDs bleiben unveraendert."""
+def _resolve(
+    values: Sequence[Any],
+    lookup: dict[str, int],
+    what: str,
+    *,
+    allow_missing: bool = False,
+    missing: list[str] | None = None,
+) -> list[int]:
+    """Wandelt Tag-/Typ-Namen in IDs; IDs bleiben unveraendert.
+
+    Mit allow_missing werden unbekannte Namen gesammelt statt zu scheitern -- der
+    Aufrufer entscheidet dann, was ihr Fehlen fuer die Auswahl bedeutet.
+    """
     out = []
     for v in values:
         if isinstance(v, int):
@@ -52,6 +64,10 @@ def _resolve(values: Sequence[Any], lookup: dict[str, int], what: str) -> list[i
             continue
         key = str(v).strip().lower()
         if key not in lookup:
+            if allow_missing:
+                if missing is not None:
+                    missing.append(str(v))
+                continue
             raise PaperlessError(
                 f"{what} '{v}' gibt es in dieser Instanz nicht. "
                 f"'paperless-export discover' zeigt die verfuegbaren Namen."
@@ -60,18 +76,42 @@ def _resolve(values: Sequence[Any], lookup: dict[str, int], what: str) -> list[i
     return out
 
 
-def build_filters(cfg: ReportConfig, client: PaperlessClient) -> dict[str, Any]:
+# Signalisiert, dass die Auswahl nicht erfuellbar ist -- ein geforderter Tag
+# existiert nicht, also kann kein Dokument passen.
+UNERFUELLBAR = object()
+
+
+def build_filters(
+    cfg: ReportConfig,
+    client: PaperlessClient,
+    missing: list[str] | None = None,
+) -> dict[str, Any] | Any:
     """Uebersetzt die Config-Auswahl in Paperless-Filterparameter."""
     sel = cfg.select
     tags = {t["name"].strip().lower(): t["id"] for t in client.tags()}
     params: dict[str, Any] = {}
+    tol = sel.allow_missing_tags
+    fehlt: list[str] = [] if missing is None else missing
+
+    def tagliste(werte, feld):
+        return _resolve(werte, tags, "Tag", allow_missing=tol, missing=fehlt)
 
     if sel.tags_all:
-        params["tags__id__all"] = _resolve(sel.tags_all, tags, "Tag")
+        ids = tagliste(sel.tags_all, "tags_all")
+        # Ein geforderter, aber nicht existierender Tag macht die Auswahl leer
+        if tol and len(ids) < len([v for v in sel.tags_all]):
+            return UNERFUELLBAR
+        params["tags__id__all"] = ids
     if sel.tags_any:
-        params["tags__id__in"] = _resolve(sel.tags_any, tags, "Tag")
+        ids = tagliste(sel.tags_any, "tags_any")
+        if not ids:
+            return UNERFUELLBAR  # keine der Alternativen existiert
+        params["tags__id__in"] = ids
     if sel.tags_none:
-        params["tags__id__none"] = _resolve(sel.tags_none, tags, "Tag")
+        # Ein nicht existierender Tag schliesst nichts aus -- einfach weglassen
+        ids = tagliste(sel.tags_none, "tags_none")
+        if ids:
+            params["tags__id__none"] = ids
 
     if sel.document_type is not None:
         types = {t["name"].strip().lower(): t["id"] for t in client.document_types()}
@@ -91,9 +131,17 @@ def build_filters(cfg: ReportConfig, client: PaperlessClient) -> dict[str, Any]:
     return params
 
 
-def fetch_documents(cfg: ReportConfig, client: PaperlessClient) -> list[Document]:
+def fetch_documents(
+    cfg: ReportConfig,
+    client: PaperlessClient,
+    missing: list[str] | None = None,
+) -> list[Document]:
     """Holt die ausgewaehlten Dokumente samt aufgeloester Stammdaten."""
-    params = build_filters(cfg, client)
+    params = build_filters(cfg, client, missing)
+    if params is UNERFUELLBAR:
+        log.info("%s: Auswahl nicht erfuellbar -- fehlende Tags: %s",
+                 cfg.slug, ", ".join(sorted(set(missing or []))) or "(nicht erfasst)")
+        return []
     log.debug("Paperless-Filter: %s", params)
 
     raws = list(client.documents(**params))
@@ -139,7 +187,7 @@ def run_export(
         if progress:
             progress(label, done, total)
 
-    docs = fetch_documents(cfg, client)
+    docs = fetch_documents(cfg, client, result.missing_tags)
     if limit is not None:
         docs = docs[:limit]
         for i, d in enumerate(docs, start=1):

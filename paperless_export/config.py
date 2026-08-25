@@ -101,6 +101,9 @@ class Selection:
     created_after: str | None = None
     created_before: str | None = None
     ordering: str = "created"
+    # Nicht existierende Tags nicht als Fehler werten -- noetig fuer Periodenserien,
+    # deren kuenftige Monate es naturgemaess noch nicht gibt.
+    allow_missing_tags: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -120,7 +123,7 @@ class Selection:
 
         known = {
             "tags_all", "tags_any", "tags_none", "document_type", "correspondent",
-            "created_after", "created_before", "ordering", "extra",
+            "created_after", "created_before", "ordering", "allow_missing_tags", "extra",
         }
         unknown = set(raw) - known
         if unknown:
@@ -135,6 +138,7 @@ class Selection:
             created_after=_as_date_str(raw.get("created_after"), "select.created_after"),
             created_before=_as_date_str(raw.get("created_before"), "select.created_before"),
             ordering=str(raw.get("ordering", "created")),
+            allow_missing_tags=bool(raw.get("allow_missing_tags", False)),
             extra=dict(raw.get("extra") or {}),
         )
         if not any([sel.tags_all, sel.tags_any, sel.document_type, sel.correspondent,

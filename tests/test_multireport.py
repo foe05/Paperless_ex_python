@@ -320,3 +320,56 @@ class TestMehrereDateien:
         (tmp_path / "leer").mkdir()
         with pytest.raises(ConfigError, match="keine .yaml"):
             load_report_files([tmp_path / "leer"])
+
+
+class TestFehlendeTags:
+    """Periodenserien laufen ins Leere, wenn kuenftige Monatstags noch fehlen."""
+
+    class FakeClient:
+        base_url = "https://p.example.org"
+        def __init__(self, tagnamen): self._tags = tagnamen
+        def tags(self): return [{"id": i, "name": n} for i, n in enumerate(self._tags, start=1)]
+        def document_types(self): return []
+        def correspondents(self): return []
+
+    def cfg(self, select):
+        from paperless_export.config import ReportConfig
+        return ReportConfig.parse({**BASE_CONFIG, "select": select})
+
+    def test_fehlender_pflicht_tag_macht_auswahl_leer(self):
+        from paperless_export.run import UNERFUELLBAR, build_filters
+        cfg = self.cfg({"tags_all": ["Gibt-Es", "Gibt-Es-Nicht"], "allow_missing_tags": True})
+        assert build_filters(cfg, self.FakeClient(["Gibt-Es"])) is UNERFUELLBAR
+
+    def test_ohne_toleranz_weiterhin_fehler(self):
+        from paperless_export.paperless.client import PaperlessError
+        from paperless_export.run import build_filters
+        cfg = self.cfg({"tags_all": ["Gibt-Es-Nicht"]})
+        with pytest.raises(PaperlessError, match="gibt es in dieser Instanz nicht"):
+            build_filters(cfg, self.FakeClient(["Gibt-Es"]))
+
+    def test_fehlender_tag_wird_gemeldet(self):
+        from paperless_export.run import build_filters
+        cfg = self.cfg({"tags_all": ["Weg"], "allow_missing_tags": True})
+        fehlt = []
+        build_filters(cfg, self.FakeClient(["Da"]), fehlt)
+        assert fehlt == ["Weg"]
+
+    def test_tags_any_verliert_nur_die_fehlenden(self):
+        from paperless_export.run import build_filters
+        cfg = self.cfg({"tags_any": ["Da", "Weg"], "allow_missing_tags": True})
+        params = build_filters(cfg, self.FakeClient(["Da"]))
+        assert params["tags__id__in"] == [1]
+
+    def test_tags_any_komplett_weg_ist_unerfuellbar(self):
+        from paperless_export.run import UNERFUELLBAR, build_filters
+        cfg = self.cfg({"tags_any": ["Weg1", "Weg2"], "allow_missing_tags": True})
+        assert build_filters(cfg, self.FakeClient(["Da"])) is UNERFUELLBAR
+
+    def test_fehlender_ausschluss_tag_ist_harmlos(self):
+        # Ein Tag, den es nicht gibt, schliesst nichts aus
+        from paperless_export.run import build_filters
+        cfg = self.cfg({"tags_all": ["Da"], "tags_none": ["Weg"], "allow_missing_tags": True})
+        params = build_filters(cfg, self.FakeClient(["Da"]))
+        assert "tags__id__none" not in params
+        assert params["tags__id__all"] == [1]

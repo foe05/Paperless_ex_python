@@ -159,7 +159,10 @@ def check(config_paths: tuple[Path, ...], only: tuple[str, ...]) -> None:
 
     for cfg in reports:
         click.secho(f"\n=== {cfg.name} ({cfg.slug}) ===", bold=True)
-        docs = fetch_documents(cfg, client)
+        fehlende: list[str] = []
+        docs = fetch_documents(cfg, client, fehlende)
+        if fehlende:
+            click.secho(f"  Tag(s) nicht vorhanden: {', '.join(sorted(set(fehlende)))}", fg="yellow")
         click.echo(f"{len(docs)} Beleg(e) ausgewaehlt.")
         if not docs:
             continue
@@ -230,6 +233,10 @@ def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | No
             abbruch = True
             continue
 
+        if result.missing_tags:
+            click.secho(f"  Tag(s) nicht vorhanden: {', '.join(sorted(set(result.missing_tags)))}",
+                        fg="yellow")
+
         if not result.documents:
             if cfg.expect_empty:
                 hinweis = "Kontrolle bestanden"
@@ -263,6 +270,8 @@ def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | No
                 continue
             n = len(result.documents)
             teile = [f"{n:>4} Beleg(e)"]
+            if result.missing_tags:
+                teile.append(f"Tag fehlt: {', '.join(sorted(set(result.missing_tags)))}")
             if result.findings:
                 teile.append(f"{result.error_count} Fehler / {result.warning_count} Warnungen")
             if result.uploaded:

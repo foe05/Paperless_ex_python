@@ -263,8 +263,17 @@ select:
   created_after: "2025-01-01"        # Belegdatum ab (YYYY-MM-DD)
   created_before: "2025-12-31"       # Belegdatum bis
   ordering: created                  # Sortierung, Standard: created
+  allow_missing_tags: false          # unbekannte Tags nicht als Fehler werten
   extra: {}                          # weitere Paperless-Filter, roh durchgereicht
 ```
+
+Ein Tagname, den es in der Instanz nicht gibt, bricht den Lauf normalerweise ab –
+das fängt Tippfehler. Bei einer Periodenserie ist das falsch, denn die Tags
+kommender Monate existieren naturgemäß noch nicht. Mit `allow_missing_tags: true`
+bleibt der betroffene Report leer, statt den Lauf zu beenden, und die Ausgabe
+nennt die fehlenden Tags. Die Semantik folgt der Mengenlehre: ein fehlender Tag in
+`tags_all` macht die Auswahl unerfüllbar, in `tags_any` fällt nur diese eine
+Alternative weg, und in `tags_none` schließt er ohnehin nichts aus.
 
 Tags, Dokumenttypen und Korrespondenten darfst du als **Name oder als ID**
 angeben. Namen löst das Werkzeug beim Start auf und meldet Tippfehler sofort.
