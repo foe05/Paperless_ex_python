@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
+import json
 import logging
 import sys
 from pathlib import Path
@@ -10,6 +13,7 @@ import click
 
 from .checks.rules import Finding
 from .config import ConfigError, ReportConfig, load_report_files
+from .jsonout import report_payload, run_payload
 from .paperless.client import PaperlessClient, PaperlessError
 from .run import RunResult, failed, fetch_documents, run_export
 from .settings import Settings
@@ -29,6 +33,11 @@ def _client() -> PaperlessClient:
     s = Settings.load()
     return PaperlessClient(s.paperless_url, s.paperless_token)
 
+
+JSON_OPTION = click.option(
+    "--json", "als_json", is_flag=True,
+    help="Ergebnis als JSON auf stdout; die uebrige Ausgabe geht nach stderr.",
+)
 
 ONLY_OPTION = click.option(
     "--only", "only", multiple=True, metavar="SLUG",
@@ -148,33 +157,48 @@ def validate(config_paths: tuple[Path, ...], only: tuple[str, ...], offline: boo
 @cli.command()
 @CONFIG_OPTION
 @ONLY_OPTION
-def check(config_paths: tuple[Path, ...], only: tuple[str, ...]) -> None:
+@JSON_OPTION
+def check(config_paths: tuple[Path, ...], only: tuple[str, ...], als_json: bool) -> None:
     """Fuehrt nur die Plausibilitaetspruefungen aus -- ohne PDF, Excel oder Upload."""
     from .build.totals import compute_totals
     from .checks.rules import run_checks, should_fail
 
-    reports = _load(config_paths, only)
-    client = _client()
-    abbruch = False
+    start = dt.datetime.now()
+    eintraege: list[dict] = []
+    # Im JSON-Modus darf auf stdout nur das JSON stehen.
+    umleitung = contextlib.redirect_stdout(sys.stderr) if als_json else contextlib.nullcontext()
 
-    for cfg in reports:
-        click.secho(f"\n=== {cfg.name} ({cfg.slug}) ===", bold=True)
-        fehlende: list[str] = []
-        docs = fetch_documents(cfg, client, fehlende)
-        if fehlende:
-            click.secho(f"  Tag(s) nicht vorhanden: {', '.join(sorted(set(fehlende)))}", fg="yellow")
-        click.echo(f"{len(docs)} Beleg(e) ausgewaehlt.")
-        if not docs:
-            continue
+    with umleitung:
+        reports = _load(config_paths, only)
+        client = _client()
+        abbruch = False
 
-        findings = run_checks(cfg, docs)
-        _summary(cfg, RunResult(documents=docs, findings=findings,
-                                totals=compute_totals(cfg, docs)))
-        _echo_findings(findings)
-        abbruch = abbruch or should_fail(cfg, findings)
+        for cfg in reports:
+            click.secho(f"\n=== {cfg.name} ({cfg.slug}) ===", bold=True)
+            fehlende: list[str] = []
+            docs = fetch_documents(cfg, client, fehlende)
+            if fehlende:
+                click.secho(f"  Tag(s) nicht vorhanden: {', '.join(sorted(set(fehlende)))}",
+                            fg="yellow")
+            click.echo(f"{len(docs)} Beleg(e) ausgewaehlt.")
 
-    if abbruch:
-        raise SystemExit(2)
+            findings = run_checks(cfg, docs) if docs else []
+            ergebnis = RunResult(documents=docs, findings=findings,
+                                 totals=compute_totals(cfg, docs) if docs else {},
+                                 missing_tags=fehlende)
+            if docs:
+                _summary(cfg, ergebnis)
+                _echo_findings(findings)
+            eintraege.append(report_payload(cfg, ergebnis))
+            abbruch = abbruch or should_fail(cfg, findings)
+
+    code = 2 if abbruch else 0
+    if als_json:
+        click.echo(json.dumps(run_payload(command="check", config_paths=config_paths,
+                                          eintraege=eintraege, exit_code=code, started=start),
+                              ensure_ascii=False, indent=2))
+    if code:
+        raise SystemExit(code)
 
 
 @cli.command()
@@ -189,13 +213,40 @@ def check(config_paths: tuple[Path, ...], only: tuple[str, ...]) -> None:
 @click.option("--yes", is_flag=True, help="Upload ohne Rueckfrage bestaetigen.")
 @click.option("--continue-on-error", is_flag=True,
               help="Bei einem Fehler mit dem naechsten Report weitermachen.")
+@JSON_OPTION
 def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | None, nextcloud: bool,
            limit: int | None, no_pdf: bool, no_excel: bool, yes: bool,
-           continue_on_error: bool) -> None:
+           continue_on_error: bool, als_json: bool) -> None:
     """Baut je Report ein Sammel-PDF und einen Excel-Report und legt beides ab."""
     if no_pdf and no_excel:
         raise click.UsageError("--no-pdf und --no-excel zusammen ergeben keinen Export.")
+    if als_json and nextcloud and not yes:
+        raise click.UsageError("--json mit --nextcloud braucht --yes: eine Rueckfrage "
+                               "laesst sich nicht automatisiert beantworten.")
 
+    start = dt.datetime.now()
+    eintraege: list[dict] = []
+    umleitung = contextlib.redirect_stdout(sys.stderr) if als_json else contextlib.nullcontext()
+    stack = umleitung.__enter__()
+    try:
+        code = _export_lauf(config_paths, only, out, nextcloud, limit, no_pdf, no_excel,
+                            yes, continue_on_error, eintraege)
+    finally:
+        umleitung.__exit__(None, None, None)
+
+    if als_json:
+        ziel = f"nextcloud:{Settings.load().nextcloud_base_path}" if nextcloud else str(out or Path("out"))
+        click.echo(json.dumps(run_payload(command="export", config_paths=config_paths,
+                                          eintraege=eintraege, exit_code=code, started=start,
+                                          sink=ziel),
+                              ensure_ascii=False, indent=2))
+    if code:
+        raise SystemExit(code)
+
+
+def _export_lauf(config_paths, only, out, nextcloud, limit, no_pdf, no_excel,
+                 yes, continue_on_error, eintraege: list[dict]) -> int:
+    """Der eigentliche Lauf; liefert den Exit-Code und fuellt eintraege."""
     reports = _load(config_paths, only)
     client = _client()
 
@@ -230,6 +281,7 @@ def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | No
                 raise
             click.secho(f"  Fehlgeschlagen: {exc}", fg="red", err=True)
             uebersicht.append((cfg, None, "Fehler"))
+            eintraege.append(report_payload(cfg, None, fehler=str(exc)))
             abbruch = True
             continue
 
@@ -242,11 +294,13 @@ def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | No
                 hinweis = "Kontrolle bestanden"
                 click.secho("  Kontrolle bestanden: Auswahl ist leer.", fg="green")
                 uebersicht.append((cfg, result, hinweis))
+                eintraege.append(report_payload(cfg, result))
                 continue
             hinweis = "keine Belege"
             click.secho(f"  Die Auswahl liefert keine Belege -- {'uebersprungen' if cfg.skip_empty else 'nichts gebaut'}.",
                         fg="yellow")
             uebersicht.append((cfg, result, hinweis))
+            eintraege.append(report_payload(cfg, result))
             continue
 
         _summary(cfg, result)
@@ -259,6 +313,7 @@ def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | No
             click.echo(f"  abgelegt: {path}")
 
         uebersicht.append((cfg, result, "ok"))
+        eintraege.append(report_payload(cfg, result))
         abbruch = abbruch or failed(cfg, result)
 
     if len(reports) > 1:
@@ -286,8 +341,9 @@ def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | No
             click.secho(f"  {cfg.slug:<{breite}}  " + ", ".join(teile), fg=farbe)
 
     if abbruch:
-        click.secho("\nAbbruch laut checks.fail_on -- erzeugte Dateien wurden dennoch abgelegt.", fg="red")
-        raise SystemExit(2)
+        click.secho("\nAbbruch laut checks.fail_on -- erzeugte Dateien wurden dennoch abgelegt.",
+                    fg="red")
+    return 2 if abbruch else 0
 
 
 def main() -> None:

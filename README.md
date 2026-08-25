@@ -218,6 +218,7 @@ export -c config/meine.yaml --nextcloud         # in die Nextcloud
 | `--no-excel`          | keinen Excel-Report bauen                                       |
 | `--yes`               | Upload-Rückfrage überspringen (für Cronjobs)                    |
 | `--continue-on-error` | bei einem Fehler mit dem nächsten Report weitermachen           |
+| `--json`              | Ergebnis als JSON auf stdout (siehe unten)                      |
 
 Der Upload fragt vor dem Schreiben nach. Fehlende Ordner in der Nextcloud werden
 angelegt, gleichnamige Dateien überschrieben.
@@ -229,6 +230,53 @@ angelegt, gleichnamige Dateien überschrieben.
 | `0`  | fehlerfrei durchgelaufen                                        |
 | `1`  | Abbruch – Konfiguration, Paperless oder Nextcloud                |
 | `2`  | gebaut und abgelegt, aber `checks.fail_on` hat angeschlagen     |
+
+### Maschinenlesbare Ausgabe
+
+`check` und `export` verstehen `--json`. Dann steht auf **stdout genau ein
+JSON-Dokument**, die menschliche Ausgabe geht nach stderr – so lässt sich das
+Ergebnis direkt weiterverarbeiten, etwa in n8n oder einem Cron-Wrapper.
+
+```bash
+python -m paperless_export.cli check -c config/2025/ --json > lauf.json
+```
+
+```jsonc
+{
+  "schema_version": 1,
+  "command": "export",
+  "started_at": "2026-08-25T10:00:00",
+  "config": ["config/2025"],
+  "sink": "nextcloud:/Steuer",
+  "exit_code": 2,
+  "ok": false,
+  "summary": {
+    "reports": 12, "documents": 385, "errors": 0, "warnings": 34,
+    "controls": 5, "controls_failed": 1, "files": 22, "reports_failed": 0
+  },
+  "reports": [
+    {
+      "slug": "2025-belege-roggentin",
+      "status": "ok",              // ok | leer | kontrolle_bestanden
+                                   // | kontrolle_fehlgeschlagen | fehler
+      "is_control": false,
+      "documents": 42,
+      "document_ids": [12, 34, ...],
+      "totals": {"Netto": 3422.52, "USt-Betrag": 367.53},
+      "findings": {"error": 0, "warning": 3},
+      "findings_detail": [{"document_id": 2232, "level": "warning", "message": "..."}],
+      "missing_tags": [],
+      "files": ["2025-belege-roggentin/....pdf"]
+    }
+  ]
+}
+```
+
+Zum Verzweigen genügen meist `summary.controls_failed` und `summary.errors`;
+`findings_detail` trägt die Einzelbefunde für eine Benachrichtigung.
+
+Mit `--nextcloud` verlangt `--json` zusätzlich `--yes`, weil sich eine Rückfrage
+nicht automatisiert beantworten lässt.
 
 ---
 
