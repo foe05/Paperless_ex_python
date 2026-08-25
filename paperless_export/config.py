@@ -84,6 +84,58 @@ class Column:
 
 # -- Auswahl ----------------------------------------------------------------
 
+# Von Paperless unterstuetzte Vergleiche in custom_field_query.
+CUSTOM_FIELD_OPS = {
+    "exact", "icontains", "contains", "in", "exists", "isnull",
+    "gt", "gte", "lt", "lte", "range",
+}
+
+
+@dataclass(frozen=True)
+class CustomFieldFilter:
+    """Auswahl ueber den Wert eines Custom Fields (Paperless custom_field_query)."""
+
+    field: str
+    op: str = "exact"
+    value: Any = None
+
+    def as_query(self) -> list:
+        return [self.field, self.op, self.value]
+
+    @classmethod
+    def parse_all(cls, raw: Any) -> list["CustomFieldFilter"]:
+        if raw is None:
+            return []
+
+        # Kurzform: {"Waehrung": "USD"} bzw. {"Waehrung": ["USD", "CHF"]}
+        if isinstance(raw, dict):
+            out = []
+            for name, value in raw.items():
+                op = "in" if isinstance(value, list) else "exact"
+                out.append(cls(field=str(name), op=op, value=value))
+            return out
+
+        if not isinstance(raw, list):
+            raise ConfigError("select.custom_field muss ein Mapping oder eine Liste sein")
+
+        out = []
+        for i, entry in enumerate(raw):
+            if not isinstance(entry, dict):
+                raise ConfigError(f"select.custom_field[{i}] muss ein Mapping sein")
+            unknown = set(entry) - {"field", "op", "value"}
+            if unknown:
+                raise ConfigError(f"select.custom_field[{i}]: unbekannte Schluessel {sorted(unknown)}")
+            if "field" not in entry:
+                raise ConfigError(f"select.custom_field[{i}]: 'field' fehlt")
+            op = str(entry.get("op", "exact"))
+            if op not in CUSTOM_FIELD_OPS:
+                raise ConfigError(
+                    f"select.custom_field[{i}]: unbekannter Vergleich '{op}' "
+                    f"(erlaubt: {', '.join(sorted(CUSTOM_FIELD_OPS))})"
+                )
+            out.append(cls(field=str(entry["field"]), op=op, value=entry.get("value")))
+        return out
+
 
 @dataclass(frozen=True)
 class Selection:
@@ -104,6 +156,7 @@ class Selection:
     # Nicht existierende Tags nicht als Fehler werten -- noetig fuer Periodenserien,
     # deren kuenftige Monate es naturgemaess noch nicht gibt.
     allow_missing_tags: bool = False
+    custom_field: list[CustomFieldFilter] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -123,7 +176,8 @@ class Selection:
 
         known = {
             "tags_all", "tags_any", "tags_none", "document_type", "correspondent",
-            "created_after", "created_before", "ordering", "allow_missing_tags", "extra",
+            "created_after", "created_before", "ordering", "allow_missing_tags",
+            "custom_field", "extra",
         }
         unknown = set(raw) - known
         if unknown:
@@ -139,10 +193,11 @@ class Selection:
             created_before=_as_date_str(raw.get("created_before"), "select.created_before"),
             ordering=str(raw.get("ordering", "created")),
             allow_missing_tags=bool(raw.get("allow_missing_tags", False)),
+            custom_field=CustomFieldFilter.parse_all(raw.get("custom_field")),
             extra=dict(raw.get("extra") or {}),
         )
         if not any([sel.tags_all, sel.tags_any, sel.document_type, sel.correspondent,
-                    sel.created_after, sel.created_before, sel.extra]):
+                    sel.created_after, sel.created_before, sel.custom_field, sel.extra]):
             raise ConfigError(
                 "select enthaelt kein einschraenkendes Kriterium -- das wuerde die "
                 "gesamte Instanz exportieren. Bitte Tags oder Zeitraum angeben."
@@ -360,6 +415,7 @@ class ReportConfig:
         names.update(self.checks.duplicate_by)
         if self.checks.date_matches:
             names.add(self.checks.date_matches.field)
+        names.update(f.field for f in self.select.custom_field)
         if self.checks.sum_check:
             sc = self.checks.sum_check
             names.update([sc.netto, sc.tax, sc.gross])

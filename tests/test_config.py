@@ -89,3 +89,39 @@ class TestReportConfig:
         raw = {k: v for k, v in BASE_CONFIG.items() if k != "name"}
         with pytest.raises(ConfigError, match="name"):
             ReportConfig.parse(raw)
+
+
+class TestCustomFieldFilter:
+    def parse(self, raw):
+        return Selection.parse({"tags_all": ["X"], "custom_field": raw}).custom_field
+
+    def test_kurzform_einzelwert(self):
+        f = self.parse({"Währung": "USD"})
+        assert len(f) == 1
+        assert f[0].as_query() == ["Währung", "exact", "USD"]
+
+    def test_kurzform_liste_wird_in(self):
+        f = self.parse({"Währung": ["USD", "CHF"]})
+        assert f[0].as_query() == ["Währung", "in", ["USD", "CHF"]]
+
+    def test_langform_mit_vergleich(self):
+        f = self.parse([{"field": "Netto", "op": "gt", "value": 100}])
+        assert f[0].as_query() == ["Netto", "gt", 100]
+
+    def test_unbekannter_vergleich(self):
+        with pytest.raises(ConfigError, match="unbekannter Vergleich"):
+            self.parse([{"field": "Netto", "op": "ungefaehr", "value": 1}])
+
+    def test_feld_fehlt(self):
+        with pytest.raises(ConfigError, match="'field' fehlt"):
+            self.parse([{"op": "exact", "value": "USD"}])
+
+    def test_custom_field_allein_genuegt_als_kriterium(self):
+        sel = Selection.parse({"custom_field": {"Währung": "USD"}})
+        assert sel.custom_field[0].field == "Währung"
+
+    def test_feld_wird_gegen_die_instanz_validiert(self):
+        from .conftest import BASE_CONFIG
+        cfg = ReportConfig.parse({**BASE_CONFIG,
+                                  "select": {"tags_all": ["X"], "custom_field": {"Währung": "USD"}}})
+        assert "Währung" in cfg.custom_field_names

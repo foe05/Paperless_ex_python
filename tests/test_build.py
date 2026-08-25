@@ -150,3 +150,22 @@ class TestExcel:
     def test_leere_auswahl(self, cfg):
         wb = self.lade(build_excel(cfg, []))
         assert wb["Belege"].max_row == 1
+
+
+class TestAuswertungOhneSummen:
+    def test_zaehlung_je_gruppe_auch_ohne_summenspalten(self):
+        import io, openpyxl
+        from paperless_export.config import ReportConfig
+        cfg = ReportConfig.parse({**BASE_CONFIG, "group_by": "field:Belegart", "columns": [
+            {"header": "Nr.", "source": "index", "type": "int"},
+            {"header": "Titel", "source": "title"},
+        ]})
+        docs = make_docs([make_raw(1, fields={15: "invin"}),
+                          make_raw(2, fields={15: "invin"}),
+                          make_raw(3, fields={15: "invout"})])
+        wb = openpyxl.load_workbook(io.BytesIO(build_excel(cfg, docs)))
+        assert "Auswertung" in wb.sheetnames
+        werte = {r[0]: r[1] for r in wb["Auswertung"].iter_rows(min_row=2, values_only=True)}
+        assert werte["Eingangsrechnung"] == 2
+        assert werte["Ausgangsrechnung"] == 1
+        assert werte["Summe"] == 3

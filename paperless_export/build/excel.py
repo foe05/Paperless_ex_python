@@ -112,9 +112,9 @@ def _sheet_auswertung(wb, cfg: ReportConfig, docs: Sequence[Document], fmts: dic
     """Summen je Gruppe (z. B. je Kategorie oder je Konto)."""
     if not cfg.group_by:
         return
+    # Ohne Summenspalten bleibt die Zaehlung je Gruppe -- die ist fuer sich
+    # nuetzlich, etwa bei einem Report ohne addierbare Betraege.
     value_cols = [c for c in cfg.columns if c.total]
-    if not value_cols:
-        return
 
     groups: "OrderedDict[str, list[Document]]" = OrderedDict()
     for d in docs:

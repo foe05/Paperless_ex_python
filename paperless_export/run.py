@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
@@ -126,6 +127,14 @@ def build_filters(
         params["created__date__lte"] = sel.created_before
     if sel.ordering:
         params["ordering"] = sel.ordering
+
+    if sel.custom_field:
+        # Mehrere Bedingungen verknuepft Paperless ueber ["AND", [...]]
+        abfragen = [f.as_query() for f in sel.custom_field]
+        params["custom_field_query"] = json.dumps(
+            abfragen[0] if len(abfragen) == 1 else ["AND", abfragen],
+            ensure_ascii=False,
+        )
 
     params.update(sel.extra)
     return params

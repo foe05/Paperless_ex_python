@@ -373,3 +373,36 @@ class TestFehlendeTags:
         params = build_filters(cfg, self.FakeClient(["Da"]))
         assert "tags__id__none" not in params
         assert params["tags__id__all"] == [1]
+
+
+class TestCustomFieldAbfrage:
+    """Uebersetzung in den Paperless-Parameter custom_field_query."""
+
+    def cfg(self, custom_field):
+        from paperless_export.config import ReportConfig
+        return ReportConfig.parse({**BASE_CONFIG,
+                                   "select": {"tags_all": ["Da"], "custom_field": custom_field}})
+
+    def filters(self, cfg):
+        from paperless_export.run import build_filters
+        return build_filters(cfg, TestFehlendeTags.FakeClient(["Da"]))
+
+    def test_einzelbedingung(self):
+        import json
+        p = self.filters(self.cfg({"Währung": "USD"}))
+        assert json.loads(p["custom_field_query"]) == ["Währung", "exact", "USD"]
+
+    def test_mehrere_bedingungen_werden_verundet(self):
+        import json
+        p = self.filters(self.cfg([{"field": "Währung", "op": "exact", "value": "USD"},
+                                   {"field": "Netto", "op": "exists", "value": True}]))
+        assert json.loads(p["custom_field_query"]) == [
+            "AND", [["Währung", "exact", "USD"], ["Netto", "exists", True]]]
+
+    def test_umlaute_bleiben_lesbar(self):
+        p = self.filters(self.cfg({"Währung": "USD"}))
+        assert "Währung" in p["custom_field_query"]
+
+    def test_ohne_custom_field_kein_parameter(self):
+        p = self.filters(self.cfg(None))
+        assert "custom_field_query" not in p

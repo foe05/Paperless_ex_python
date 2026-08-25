@@ -264,8 +264,33 @@ select:
   created_before: "2025-12-31"       # Belegdatum bis
   ordering: created                  # Sortierung, Standard: created
   allow_missing_tags: false          # unbekannte Tags nicht als Fehler werten
+  custom_field: {}                   # Auswahl über Custom-Field-Werte, siehe unten
   extra: {}                          # weitere Paperless-Filter, roh durchgereicht
 ```
+
+**Auswahl über Custom Fields.** Manche Abgrenzungen hängen nicht am Tag, sondern
+am Feldwert – etwa alle Belege in Fremdwährung. Dafür gibt es `custom_field`:
+
+```yaml
+select:
+  custom_field:
+    "Währung": "USD"              # Kurzform, exakter Vergleich
+    "Belegart": ["invin", "recpt"] # Liste -> "ist einer von"
+```
+
+Ausführlich mit Vergleichsoperator:
+
+```yaml
+select:
+  custom_field:
+    - { field: "Netto",   op: gt,     value: 100 }
+    - { field: "Währung", op: exact,  value: "USD" }
+```
+
+Mehrere Bedingungen werden UND-verknüpft. Erlaubte Vergleiche: `exact`,
+`icontains`, `contains`, `in`, `exists`, `isnull`, `gt`, `gte`, `lt`, `lte`,
+`range`. Bei Auswahlfeldern ist der Wert die interne Options-ID, nicht das
+Label – `discover` zeigt beides.
 
 Ein Tagname, den es in der Instanz nicht gibt, bricht den Lauf normalerweise ab –
 das fängt Tippfehler. Bei einer Periodenserie ist das falsch, denn die Tags
