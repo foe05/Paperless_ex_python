@@ -6,4 +6,7 @@ out/
 dist/
 *.egg-info/
 .pytest_cache/
-config/euer25.yaml
+
+# Echte Report-Konfigurationen bleiben lokal -- nur die Vorlagen sind oeffentlich.
+config/*
+!config/*.example.yaml

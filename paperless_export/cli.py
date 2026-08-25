@@ -9,7 +9,7 @@ from pathlib import Path
 import click
 
 from .checks.rules import Finding
-from .config import ConfigError, ReportConfig, load_reports
+from .config import ConfigError, ReportConfig, load_report_files
 from .paperless.client import PaperlessClient, PaperlessError
 from .run import RunResult, failed, fetch_documents, run_export
 from .settings import Settings
@@ -18,10 +18,10 @@ from .sinks.local import LocalSink
 from .sinks.nextcloud import NextcloudSink
 
 CONFIG_OPTION = click.option(
-    "-c", "--config", "config_path",
-    required=True,
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Report-Konfiguration (YAML).",
+    "-c", "--config", "config_paths",
+    required=True, multiple=True,
+    type=click.Path(exists=True, path_type=Path),
+    help="Report-Konfiguration: YAML-Datei oder Verzeichnis. Mehrfach angebbar.",
 )
 
 
@@ -36,8 +36,8 @@ ONLY_OPTION = click.option(
 )
 
 
-def _load(config_path: Path, only: tuple[str, ...] = ()) -> list[ReportConfig]:
-    reports = load_reports(config_path)
+def _load(config_paths: tuple[Path, ...], only: tuple[str, ...] = ()) -> list[ReportConfig]:
+    reports = load_report_files(config_paths)
     if only:
         bekannt = {r.slug for r in reports}
         unbekannt = [s for s in only if s not in bekannt]
@@ -52,9 +52,11 @@ def _load(config_path: Path, only: tuple[str, ...] = ()) -> list[ReportConfig]:
         cfg = reports[0]
         click.echo(f"Report: {cfg.name}  (slug: {cfg.slug}, Waehrung: {cfg.currency})")
     else:
-        click.echo(f"{len(reports)} Reports aus {config_path}:")
+        quelle = ", ".join(str(p) for p in config_paths)
+        click.echo(f"{len(reports)} Reports aus {quelle}:")
         for r in reports:
-            click.echo(f"  - {r.slug}: {r.name}")
+            marke = "  [Kontrolle]" if r.expect_empty else ""
+            click.echo(f"  - {r.slug}: {r.name}{marke}")
     return reports
 
 
@@ -119,9 +121,9 @@ def discover() -> None:
 @CONFIG_OPTION
 @ONLY_OPTION
 @click.option("--offline", is_flag=True, help="Nur die YAML-Syntax pruefen, ohne Paperless zu fragen.")
-def validate(config_path: Path, only: tuple[str, ...], offline: bool) -> None:
+def validate(config_paths: tuple[Path, ...], only: tuple[str, ...], offline: bool) -> None:
     """Prueft eine Report-Config -- Syntax, Spalten und Verweise auf die Instanz."""
-    reports = _load(config_path, only)
+    reports = _load(config_paths, only)
 
     if offline:
         for cfg in reports:
@@ -146,12 +148,12 @@ def validate(config_path: Path, only: tuple[str, ...], offline: bool) -> None:
 @cli.command()
 @CONFIG_OPTION
 @ONLY_OPTION
-def check(config_path: Path, only: tuple[str, ...]) -> None:
+def check(config_paths: tuple[Path, ...], only: tuple[str, ...]) -> None:
     """Fuehrt nur die Plausibilitaetspruefungen aus -- ohne PDF, Excel oder Upload."""
     from .build.totals import compute_totals
     from .checks.rules import run_checks, should_fail
 
-    reports = _load(config_path, only)
+    reports = _load(config_paths, only)
     client = _client()
     abbruch = False
 
@@ -184,14 +186,14 @@ def check(config_path: Path, only: tuple[str, ...]) -> None:
 @click.option("--yes", is_flag=True, help="Upload ohne Rueckfrage bestaetigen.")
 @click.option("--continue-on-error", is_flag=True,
               help="Bei einem Fehler mit dem naechsten Report weitermachen.")
-def export(config_path: Path, only: tuple[str, ...], out: Path | None, nextcloud: bool,
+def export(config_paths: tuple[Path, ...], only: tuple[str, ...], out: Path | None, nextcloud: bool,
            limit: int | None, no_pdf: bool, no_excel: bool, yes: bool,
            continue_on_error: bool) -> None:
     """Baut je Report ein Sammel-PDF und einen Excel-Report und legt beides ab."""
     if no_pdf and no_excel:
         raise click.UsageError("--no-pdf und --no-excel zusammen ergeben keinen Export.")
 
-    reports = _load(config_path, only)
+    reports = _load(config_paths, only)
     client = _client()
 
     if nextcloud:
@@ -229,6 +231,11 @@ def export(config_path: Path, only: tuple[str, ...], out: Path | None, nextcloud
             continue
 
         if not result.documents:
+            if cfg.expect_empty:
+                hinweis = "Kontrolle bestanden"
+                click.secho("  Kontrolle bestanden: Auswahl ist leer.", fg="green")
+                uebersicht.append((cfg, result, hinweis))
+                continue
             hinweis = "keine Belege"
             click.secho(f"  Die Auswahl liefert keine Belege -- {'uebersprungen' if cfg.skip_empty else 'nichts gebaut'}.",
                         fg="yellow")
@@ -260,6 +267,12 @@ def export(config_path: Path, only: tuple[str, ...], out: Path | None, nextcloud
                 teile.append(f"{result.error_count} Fehler / {result.warning_count} Warnungen")
             if result.uploaded:
                 teile.append(f"{len(result.uploaded)} Datei(en)")
+            if status == "Kontrolle bestanden":
+                click.secho(f"  {cfg.slug:<{breite}}  Kontrolle bestanden", fg="green")
+                continue
+            if cfg.expect_empty:
+                click.secho(f"  {cfg.slug:<{breite}}  KONTROLLE FEHLGESCHLAGEN: {n} Dokument(e)", fg="red")
+                continue
             farbe = "yellow" if status == "keine Belege" else ("red" if result.error_count else None)
             click.secho(f"  {cfg.slug:<{breite}}  " + ", ".join(teile), fg=farbe)
 

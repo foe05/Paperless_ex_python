@@ -87,6 +87,51 @@ def _check_period(cfg: ReportConfig, doc: Document) -> list[Finding]:
     return []
 
 
+def _check_date_matches(cfg: ReportConfig, doc: Document) -> list[Finding]:
+    """Belegdatum gegen das Ausstellungsdatum halten.
+
+    Ein abweichendes Jahr ist praktisch immer ein Vertipper (2004 statt 2024) und
+    wiegt deshalb schwerer als ein paar Tage Versatz.
+    """
+    dm = cfg.checks.date_matches
+    if not dm:
+        return []
+    feldwert = doc.field(dm.field)
+    ausstellung = doc.created
+    if not isinstance(feldwert, dt.date) or ausstellung is None:
+        return []
+
+    versatz = (feldwert - ausstellung).days
+
+    # Ein abweichendes Jahr wiegt immer schwer -- es verschiebt den Beleg in eine
+    # andere Steuerperiode. Das gilt auch dann, wenn der Versatz in Tagen klein
+    # ist und sonst in der Toleranz laege.
+    if feldwert.year != ausstellung.year:
+        grund = ("vermutlich ein Tippfehler" if abs(versatz) > 31
+                 else "Grenzfall um den Jahreswechsel")
+        return [Finding(doc.index, doc.id, "error", doc.title,
+                        f"{dm.field} {feldwert:%d.%m.%Y} faellt in ein anderes Jahr als das "
+                        f"Ausstellungsdatum {ausstellung:%d.%m.%Y} ({grund})")]
+
+    if abs(versatz) <= dm.tolerance_days:
+        return []
+    return [Finding(doc.index, doc.id, "warning", doc.title,
+                    f"{dm.field} {feldwert:%d.%m.%Y} weicht um {versatz:+d} Tage vom "
+                    f"Ausstellungsdatum {ausstellung:%d.%m.%Y} ab")]
+
+
+def _check_expectation(cfg: ReportConfig, docs: Sequence[Document]) -> list[Finding]:
+    """Kontrollreports: Diese Auswahl soll leer sein."""
+    if not cfg.expect_empty or not docs:
+        return []
+    ids = ", ".join(str(d.id) for d in docs[:20])
+    if len(docs) > 20:
+        ids += " …"
+    return [Finding(0, 0, "error", cfg.name,
+                    f"Kontrolle fehlgeschlagen: {len(docs)} Dokument(e) gefunden, "
+                    f"erwartet war eine leere Auswahl (IDs: {ids})")]
+
+
 def _check_duplicates(cfg: ReportConfig, docs: Sequence[Document]) -> list[Finding]:
     keys = cfg.checks.duplicate_by
     if not keys:
@@ -117,14 +162,22 @@ def run_checks(cfg: ReportConfig, docs: Sequence[Document]) -> list[Finding]:
         findings += _check_currency(cfg, doc)
         findings += _check_sum(cfg, doc)
         findings += _check_period(cfg, doc)
+        findings += _check_date_matches(cfg, doc)
     findings += _check_duplicates(cfg, docs)
+    findings += _check_expectation(cfg, docs)
     # Fehler zuerst, danach nach Belegnummer
     findings.sort(key=lambda f: (f.level != "error", f.index))
     return findings
 
 
 def should_fail(cfg: ReportConfig, findings: Sequence[Finding]) -> bool:
-    """Ob der Lauf laut checks.fail_on abgebrochen werden soll."""
+    """Ob der Lauf abgebrochen werden soll.
+
+    Ein verletzter Kontrollreport zaehlt immer -- er ist ja eigens dafuer da.
+    """
+    if cfg.expect_empty and any(f.index == 0 and "Kontrolle fehlgeschlagen" in f.message
+                                for f in findings):
+        return True
     mode = cfg.checks.fail_on
     if mode == "none":
         return False

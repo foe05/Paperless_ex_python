@@ -249,3 +249,74 @@ class TestLoadEinzeln:
         """)
         with pytest.raises(ConfigError, match="2 Reports"):
             ReportConfig.load(p)
+
+
+class TestBausteine:
+    def test_unterstrich_schluessel_erlaubt_anker(self, tmp_path):
+        p = schreibe(tmp_path, """
+            _bausteine:
+              spalten: &spalten
+                - { header: "Nr.",   source: index, type: int }
+                - { header: "Titel", source: title }
+              knapp: &knapp
+                - { header: "Nr.", source: index, type: int }
+            defaults:
+              columns: *spalten
+              select: { tags_all: ["Jahr2025"] }
+            reports:
+              - { name: "A", slug: a, select: { tags_all: ["X"] } }
+              - { name: "B", slug: b, columns: *knapp, select: { tags_all: ["Y"] } }
+        """)
+        a, b = load_reports(p)
+        assert [c.header for c in a.columns] == ["Nr.", "Titel"]
+        assert [c.header for c in b.columns] == ["Nr."]
+
+    def test_streuschluessel_ohne_unterstrich_weiter_abgelehnt(self, tmp_path):
+        p = schreibe(tmp_path, """
+            bausteine: {}
+            defaults: { columns: [{ header: "Nr.", source: index }] }
+            reports:
+              - { name: "A", slug: a, select: { tags_all: ["X"] } }
+        """)
+        with pytest.raises(ConfigError, match="bausteine"):
+            load_reports(p)
+
+
+class TestMehrereDateien:
+    def basis(self, name, slug):
+        return f"""
+            defaults:
+              columns: [{{ header: "Nr.", source: index }}]
+            reports:
+              - {{ name: "{name}", slug: {slug}, select: {{ tags_all: ["X"] }} }}
+        """
+
+    def test_mehrere_dateien(self, tmp_path):
+        from paperless_export.config import load_report_files
+        import textwrap
+        (tmp_path / "a.yaml").write_text(textwrap.dedent(self.basis("A", "a")), encoding="utf-8")
+        (tmp_path / "b.yaml").write_text(textwrap.dedent(self.basis("B", "b")), encoding="utf-8")
+        reports = load_report_files([tmp_path / "a.yaml", tmp_path / "b.yaml"])
+        assert [r.slug for r in reports] == ["a", "b"]
+
+    def test_verzeichnis_alphabetisch(self, tmp_path):
+        from paperless_export.config import load_report_files
+        import textwrap
+        (tmp_path / "zweitens.yaml").write_text(textwrap.dedent(self.basis("Z", "z")), encoding="utf-8")
+        (tmp_path / "erstens.yaml").write_text(textwrap.dedent(self.basis("E", "e")), encoding="utf-8")
+        (tmp_path / "notiz.txt").write_text("kein YAML", encoding="utf-8")
+        assert [r.slug for r in load_report_files([tmp_path])] == ["e", "z"]
+
+    def test_slug_kollision_zwischen_dateien(self, tmp_path):
+        from paperless_export.config import load_report_files
+        import textwrap
+        (tmp_path / "a.yaml").write_text(textwrap.dedent(self.basis("A", "gleich")), encoding="utf-8")
+        (tmp_path / "b.yaml").write_text(textwrap.dedent(self.basis("B", "gleich")), encoding="utf-8")
+        with pytest.raises(ConfigError, match="kommt in .* und in"):
+            load_report_files([tmp_path])
+
+    def test_leeres_verzeichnis(self, tmp_path):
+        from paperless_export.config import load_report_files
+        (tmp_path / "leer").mkdir()
+        with pytest.raises(ConfigError, match="keine .yaml"):
+            load_report_files([tmp_path / "leer"])

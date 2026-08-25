@@ -102,3 +102,85 @@ class TestFailOn:
                                   "checks": {**BASE_CONFIG["checks"], "fail_on": "warning"}})
         raw = make_raw(1, fields={5: "2025-03-01", 10: "USD1.00", 11: "USD0.00", 12: "USD1.00"})
         assert should_fail(cfg, findings_for(cfg, [raw])) is True
+
+
+class TestDatumsabgleich:
+    def cfg_mit(self, tolerance_days=0):
+        return ReportConfig.parse({**BASE_CONFIG, "checks": {
+            **BASE_CONFIG["checks"], "date_matches": {"field": "Rechnungsdatum",
+                                                      "tolerance_days": tolerance_days}}})
+
+    def test_identisches_datum_ohne_befund(self):
+        cfg = self.cfg_mit()
+        raw = make_raw(1, created="2024-03-01", fields={**VOLLSTAENDIG, 5: "2024-03-01"})
+        assert not [x for x in findings_for(cfg, [raw]) if "Ausstellungsdatum" in x.message]
+
+    def test_abweichung_im_selben_jahr_ist_warnung(self):
+        cfg = self.cfg_mit()
+        raw = make_raw(1, created="2024-08-24", fields={**VOLLSTAENDIG, 5: "2024-08-28"})
+        f = [x for x in findings_for(cfg, [raw]) if "Ausstellungsdatum" in x.message]
+        assert len(f) == 1 and f[0].level == "warning" and "+4 Tage" in f[0].message
+
+    def test_anderes_jahr_ist_fehler(self):
+        # 2004 statt 2024 -- klassischer Vertipper
+        cfg = self.cfg_mit()
+        raw = make_raw(1, created="2024-08-19", fields={**VOLLSTAENDIG, 5: "2004-08-19"})
+        f = [x for x in findings_for(cfg, [raw]) if "anderes Jahr" in x.message]
+        assert len(f) == 1 and f[0].level == "error"
+
+    def test_toleranz_schweigt(self):
+        cfg = self.cfg_mit(tolerance_days=5)
+        raw = make_raw(1, created="2024-08-24", fields={**VOLLSTAENDIG, 5: "2024-08-28"})
+        assert not [x for x in findings_for(cfg, [raw]) if "Ausstellungsdatum" in x.message]
+
+    def test_toleranz_deckt_jahreswechsel_nicht_zu(self):
+        # Auch innerhalb der Toleranz bleibt ein Jahressprung ein Fehler:
+        # er verschiebt den Beleg in eine andere Steuerperiode
+        cfg = self.cfg_mit(tolerance_days=5)
+        raw = make_raw(1, created="2024-12-30", fields={**VOLLSTAENDIG, 5: "2025-01-02"})
+        f = [x for x in findings_for(cfg, [raw]) if "anderes Jahr" in x.message]
+        assert len(f) == 1 and f[0].level == "error"
+        assert "Grenzfall" in f[0].message
+
+    def test_grosser_jahresversatz_heisst_tippfehler(self):
+        cfg = self.cfg_mit()
+        raw = make_raw(1, created="2024-08-19", fields={**VOLLSTAENDIG, 5: "2004-08-19"})
+        f = [x for x in findings_for(cfg, [raw]) if "anderes Jahr" in x.message]
+        assert "Tippfehler" in f[0].message
+
+    def test_ohne_feldwert_kein_befund(self):
+        cfg = self.cfg_mit()
+        raw = make_raw(1, created="2024-03-01", fields={10: "EUR1.00"})
+        assert not [x for x in findings_for(cfg, [raw]) if "Ausstellungsdatum" in x.message]
+
+    def test_kurzform_als_feldname(self):
+        cfg = ReportConfig.parse({**BASE_CONFIG, "checks": {"date_matches": "Rechnungsdatum"}})
+        assert cfg.checks.date_matches.field == "Rechnungsdatum"
+        assert cfg.checks.date_matches.tolerance_days == 0
+
+
+class TestKontrollreport:
+    def kontrolle(self):
+        return ReportConfig.parse({**BASE_CONFIG, "expect_empty": True,
+                                   "checks": {"fail_on": "none"}})
+
+    def test_leere_auswahl_besteht(self):
+        cfg = self.kontrolle()
+        assert run_checks(cfg, []) == []
+        assert should_fail(cfg, []) is False
+
+    def test_treffer_ist_fehler(self):
+        cfg = self.kontrolle()
+        f = run_checks(cfg, make_docs([make_raw(1), make_raw(2)]))
+        treffer = [x for x in f if "Kontrolle fehlgeschlagen" in x.message]
+        assert len(treffer) == 1 and treffer[0].level == "error"
+        assert "2 Dokument(e)" in treffer[0].message
+
+    def test_treffer_bricht_ab_trotz_fail_on_none(self):
+        # Ein Kontrollreport ist eigens zum Anschlagen da
+        cfg = self.kontrolle()
+        assert should_fail(cfg, run_checks(cfg, make_docs([make_raw(1)]))) is True
+
+    def test_ohne_expect_empty_keine_kontrolle(self, cfg):
+        f = run_checks(cfg, make_docs([make_raw(1, fields=VOLLSTAENDIG)]))
+        assert not [x for x in f if "Kontrolle" in x.message]

@@ -169,7 +169,7 @@ validate -c config/meine.yaml --offline  # nur YAML-Syntax, ohne Netz
 
 | Option      | Wirkung                                                    |
 |-------------|------------------------------------------------------------|
-| `-c FILE`   | Konfigurationsdatei (Pflicht)                              |
+| `-c PATH`   | Konfigurationsdatei oder Verzeichnis; mehrfach angebbar (Pflicht) |
 | `--only SLUG` | nur bestimmte Reports prüfen, mehrfach angebbar          |
 | `--offline` | ohne Verbindung zu Paperless                               |
 
@@ -191,6 +191,16 @@ Endet mit Exit-Code `2`, wenn `checks.fail_on` das vorsieht.
 
 ### `export` – bauen und ablegen
 
+Mehrere Dateien oder ganze Verzeichnisse in einem Lauf:
+
+```bash
+export -c config/2025/                      # alle *.yaml des Verzeichnisses
+export -c config/2025/belege.yaml -c config/2025/ustva.yaml
+```
+
+Slugs müssen über alle Dateien hinweg eindeutig sein – sonst überschrieben sich
+die Ausgaben, und das Laden bricht ab.
+
 ```bash
 export -c config/meine.yaml                     # lokal nach ./out
 export -c config/meine.yaml --out /pfad/ziel    # lokal woanders hin
@@ -199,7 +209,7 @@ export -c config/meine.yaml --nextcloud         # in die Nextcloud
 
 | Option                | Wirkung                                                         |
 |-----------------------|-----------------------------------------------------------------|
-| `-c FILE`             | Konfigurationsdatei (Pflicht)                                   |
+| `-c PATH`             | Konfigurationsdatei **oder Verzeichnis**; mehrfach angebbar (Pflicht) |
 | `--only SLUG`         | nur bestimmte Reports, mehrfach angebbar                        |
 | `-o`, `--out DIR`     | lokales Zielverzeichnis (Standard `./out`)                      |
 | `--nextcloud`         | statt lokal in die Nextcloud hochladen                          |
@@ -399,6 +409,52 @@ Platzhalter `{name}` wirken in `name`, `slug` und allen `select`-Werten. Der `sl
 muss je Report eindeutig bleiben – ein `for_each` ohne Platzhalter im `slug` bricht
 deshalb sofort mit einer Meldung ab, statt alle Ausgaben übereinander zu schreiben.
 
+### `_bausteine` – Spaltensätze einmal definieren
+
+Schlüssel auf oberster Ebene, die mit `_` beginnen, ignoriert das Werkzeug. Sie
+sind der Ort für YAML-Anker, die du weiter unten einsetzt – nützlich, wenn eine
+Datei mehrere Report-Formen enthält:
+
+```yaml
+_bausteine:
+  belegspalten: &belegspalten
+    - { header: "Nr.",   source: index,         type: int }
+    - { header: "Netto", source: "field:Netto", type: money, total: true }
+  dokumentspalten: &dokumentspalten
+    - { header: "Nr.",    source: index, type: int }
+    - { header: "Titel",  source: title }
+
+defaults:
+  columns: *belegspalten
+
+reports:
+  - { name: "Belege",    slug: belege,    select: { tags_all: ["X"] } }
+  - { name: "Dokumente", slug: dokumente, columns: *dokumentspalten,
+      select: { tags_all: ["Y"] } }
+```
+
+### `expect_empty` – Kontrollreports
+
+Ein Report, der **leer sein soll**. Findet er doch etwas, ist das ein Fehler, und
+der Lauf endet mit Exit-Code 2 – unabhängig von `fail_on`, denn genau dafür ist er
+da. Die Treffer stehen im Excel, damit du sie ansehen kannst.
+
+```yaml
+  - name: "KONTROLLE – Belege ohne Periodentag"
+    slug: kontrolle-periode
+    expect_empty: true
+    pdf: false            # es geht ums Aufspüren, nicht ums Ausliefern
+    skip_empty: false
+    select:
+      tags_all: ["Rechnung"]
+      tags_none: ["Periode-01", "Periode-02"]
+```
+
+So drehst du die Beweislast um: Statt zu hoffen, nichts vergessen zu haben,
+lässt du das Werkzeug nachweisen, dass nichts durchgefallen ist. Typische
+Kontrollen sind Belege ohne Kategorie-Tag, Belege ohne Periodenzuordnung und
+Dokumente, die in keinem Paket landen.
+
 `config/steuer.example.yaml` zeigt alle Varianten kommentiert.
 
 ---
@@ -411,10 +467,17 @@ checks:
   currency_must_be: EUR
   sum_check: { netto: "Netto", tax: "USt-Betrag", gross: "Brutto" }   # oder: true
   tolerance: 0.02
+  date_matches: { field: "Rechnungsdatum", tolerance_days: 0 }
   duplicate_by: ["Rechnungsnummer", "Sender"]
   date_within_period: true
   fail_on: none          # none | warning | error
 ```
+
+`date_matches` hält ein Datums-Custom-Field gegen das Ausstellungsdatum des
+Dokuments. Ein Versatz von wenigen Tagen ist Alltag und lässt sich über
+`tolerance_days` stumm schalten; ein abweichendes **Jahr** ist immer ein Fehler –
+unabhängig von der Toleranz, denn es verschiebt den Beleg in eine andere
+Steuerperiode. Kurzform ohne Toleranz: `date_matches: "Rechnungsdatum"`.
 
 | Prüfung              | Schwere   | Wann sie anschlägt                                    |
 |----------------------|-----------|-------------------------------------------------------|
@@ -422,6 +485,8 @@ checks:
 | `sum_check`          | `error`   | Netto + USt ≠ Brutto außerhalb der Toleranz           |
 | PDF-Einbettung       | `error`   | Beleg ist defekt oder nicht ladbar                    |
 | `currency_must_be`   | `warning` | Beleg hat eine andere Währung                         |
+| `date_matches`       | `error`   | Datumsfeld fällt in ein **anderes Jahr** als das Ausstellungsdatum |
+| `date_matches`       | `warning` | Datumsfeld weicht um mehr als `tolerance_days` ab     |
 | `duplicate_by`       | `warning` | zwei Belege teilen sich alle genannten Feldwerte      |
 | `date_within_period` | `warning` | Belegdatum außerhalb `created_after`/`created_before` oder gar nicht gesetzt |
 

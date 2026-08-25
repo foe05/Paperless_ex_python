@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from itertools import product
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import yaml
 
@@ -164,6 +164,33 @@ DEFAULT_SUM_FIELDS = {"netto": "Netto", "tax": "USt-Betrag", "gross": "Brutto"}
 
 
 @dataclass(frozen=True)
+class DateMatch:
+    """Vergleicht ein Datumsfeld mit dem Ausstellungsdatum des Dokuments.
+
+    Kleine Abweichungen sind Alltag; ein abweichendes *Jahr* ist fast immer ein
+    Tippfehler und faellt deshalb schaerfer aus.
+    """
+
+    field: str
+    tolerance_days: int = 0
+
+    @classmethod
+    def parse(cls, raw: Any) -> "DateMatch | None":
+        if raw in (None, False):
+            return None
+        if isinstance(raw, str):
+            return cls(field=raw)
+        if not isinstance(raw, dict):
+            raise ConfigError("checks.date_matches muss ein Feldname oder ein Mapping sein")
+        unknown = set(raw) - {"field", "tolerance_days"}
+        if unknown:
+            raise ConfigError(f"checks.date_matches: unbekannte Schluessel {sorted(unknown)}")
+        if "field" not in raw:
+            raise ConfigError("checks.date_matches: 'field' fehlt")
+        return cls(field=str(raw["field"]), tolerance_days=int(raw.get("tolerance_days", 0)))
+
+
+@dataclass(frozen=True)
 class SumCheck:
     """Brutto == Netto + USt, mit den Feldnamen dieser Instanz."""
 
@@ -193,6 +220,7 @@ class ChecksConfig:
     sum_check: SumCheck | None = None
     tolerance: float = 0.02
     date_within_period: bool = True
+    date_matches: DateMatch | None = None
     duplicate_by: list[str] = field(default_factory=list)
     fail_on: str = "none"          # none | warning | error
 
@@ -203,7 +231,7 @@ class ChecksConfig:
             raise ConfigError(f"'checks' muss ein Mapping sein, ist {type(raw).__name__}")
         known = {
             "required_fields", "currency_must_be", "sum_check", "tolerance",
-            "date_within_period", "duplicate_by", "fail_on",
+            "date_within_period", "date_matches", "duplicate_by", "fail_on",
         }
         unknown = set(raw) - known
         if unknown:
@@ -218,6 +246,7 @@ class ChecksConfig:
             sum_check=SumCheck.parse(raw.get("sum_check")),
             tolerance=float(raw.get("tolerance", 0.02)),
             date_within_period=bool(raw.get("date_within_period", True)),
+            date_matches=DateMatch.parse(raw.get("date_matches")),
             duplicate_by=[str(x) for x in (raw.get("duplicate_by") or [])],
             fail_on=fail_on,
         )
@@ -268,6 +297,7 @@ class ReportConfig:
     pdf: PdfConfig
     group_by: str | None
     skip_empty: bool = True
+    expect_empty: bool = False
     source_path: Path | None = None
 
     @classmethod
@@ -312,6 +342,7 @@ class ReportConfig:
             pdf=PdfConfig.parse(raw.get("pdf")),
             group_by=group_by,
             skip_empty=bool(raw.get("skip_empty", True)),
+            expect_empty=bool(raw.get("expect_empty", False)),
             source_path=source_path,
         )
 
@@ -323,6 +354,8 @@ class ReportConfig:
         names = {c.custom_field for c in self.columns if c.custom_field}
         names.update(self.checks.required_fields)
         names.update(self.checks.duplicate_by)
+        if self.checks.date_matches:
+            names.add(self.checks.date_matches.field)
         if self.checks.sum_check:
             sc = self.checks.sum_check
             names.update([sc.netto, sc.tax, sc.gross])
@@ -473,11 +506,14 @@ def load_reports(path: str | Path) -> list[ReportConfig]:
     if not isinstance(entries, list) or not entries:
         raise ConfigError(f"{p}: 'reports' muss eine nicht-leere Liste sein")
 
-    unerwartet = set(raw) - {"defaults", "reports"}
+    # Schluessel mit fuehrendem '_' sind reine Bausteine: Sie tragen YAML-Anker,
+    # die weiter unten per *alias eingesetzt werden, und werden sonst ignoriert.
+    unerwartet = {k for k in raw if not str(k).startswith("_")} - {"defaults", "reports"}
     if unerwartet:
         raise ConfigError(
             f"{p}: neben 'defaults' und 'reports' sind keine weiteren Schluessel erlaubt "
-            f"-- gefunden: {sorted(unerwartet)}. Gemeinsame Angaben gehoeren unter 'defaults'."
+            f"-- gefunden: {sorted(unerwartet)}. Gemeinsame Angaben gehoeren unter 'defaults'; "
+            f"Bausteine fuer YAML-Anker brauchen einen Namen mit fuehrendem '_'."
         )
 
     reports: list[ReportConfig] = []
@@ -501,4 +537,37 @@ def load_reports(path: str | Path) -> list[ReportConfig]:
             f"{p}: mehrere Reports teilen sich denselben slug ({', '.join(doppelt)}) -- "
             f"sie wuerden einander ueberschreiben. Bitte 'slug' eindeutig setzen."
         )
+    return reports
+
+
+def load_report_files(paths: "Sequence[str | Path]") -> list[ReportConfig]:
+    """Laedt mehrere Config-Dateien und/oder ganze Verzeichnisse.
+
+    Verzeichnisse werden nach *.yaml und *.yml durchsucht (alphabetisch, nicht
+    rekursiv). Slugs muessen ueber alle Dateien hinweg eindeutig sein, sonst
+    ueberschreiben sich die Ausgaben.
+    """
+    dateien: list[Path] = []
+    for roh in paths:
+        p = Path(roh)
+        if p.is_dir():
+            gefunden = sorted([f for f in p.iterdir()
+                               if f.is_file() and f.suffix in (".yaml", ".yml")])
+            if not gefunden:
+                raise ConfigError(f"{p}: enthaelt keine .yaml-Dateien")
+            dateien.extend(gefunden)
+        else:
+            dateien.append(p)
+
+    reports: list[ReportConfig] = []
+    herkunft: dict[str, Path] = {}
+    for datei in dateien:
+        for r in load_reports(datei):
+            if r.slug in herkunft:
+                raise ConfigError(
+                    f"Slug '{r.slug}' kommt in {herkunft[r.slug]} und in {datei} vor -- "
+                    f"die Ausgaben wuerden einander ueberschreiben."
+                )
+            herkunft[r.slug] = datei
+            reports.append(r)
     return reports
